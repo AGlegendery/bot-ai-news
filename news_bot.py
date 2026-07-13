@@ -75,6 +75,11 @@ def set_cache(key: str, data: str):
     cache[key] = {"ts": time.time(), "data": data}
 
 # ============================================
+# Active Operations (for /stop)
+# ============================================
+active_operations: Dict[int, bool] = {}
+
+# ============================================
 # Helpers
 # ============================================
 
@@ -211,6 +216,70 @@ News:
 # Feature: /Currencystate
 # ============================================
 
+def parse_currency_api() -> Optional[dict]:
+    """Try JSON APIs for Iranian currency rates (more reliable than HTML scraping)."""
+    # Source 1: exchangerate-api free endpoint
+    try:
+        scraper = cloudscraper.create_scraper()
+        resp = scraper.get("https://open.er-api.com/v6/latest/USD", timeout=15)
+        if resp.status_code == 200:
+            data = resp.json()
+            rates = data.get("rates", {})
+            if rates and "IRR" in rates:
+                irr = rates["IRR"]
+                prices = {
+                    "USD_IRR": str(int(irr)),
+                    "EUR_IRR": str(int(irr / rates.get("EUR", 1))),
+                    "GBP_IRR": str(int(irr / rates.get("GBP", 1))),
+                    "TRY_IRR": str(int(irr / rates.get("TRY", 1))),
+                    "AED_IRR": str(int(irr / rates.get("AED", 1))),
+                }
+                if prices:
+                    return prices
+    except Exception as e:
+        print(f"  [WARN] er-api failed: {e}")
+
+    # Source 2: Bonbast HTML scrape
+    try:
+        scraper = cloudscraper.create_scraper()
+        resp = scraper.get("https://bonbast.com", timeout=20)
+        soup = BeautifulSoup(resp.text, "lxml")
+        table = soup.find("table", {"class": "table"})
+        if table:
+            prices = {}
+            for row in table.find_all("tr"):
+                cols = row.find_all("td")
+                if len(cols) >= 3:
+                    name = cols[0].get_text(strip=True).upper()
+                    price = cols[1].get_text(strip=True).replace(",", "").replace("\u200c", "")
+                    if name and price:
+                        prices[name] = price
+            if prices:
+                return prices
+    except Exception as e:
+        print(f"  [WARN] bonbast HTML failed: {e}")
+
+    # Source 3: tgju.org HTML scrape
+    try:
+        scraper = cloudscraper.create_scraper()
+        resp = scraper.get("https://www.tgju.org/", timeout=20)
+        soup = BeautifulSoup(resp.text, "lxml")
+        prices = {}
+        currency_rows = soup.select("table.table tbody tr")
+        for row in currency_rows:
+            cols = row.find_all("td")
+            if len(cols) >= 2:
+                name = cols[0].get_text(strip=True)
+                val = cols[1].get_text(strip=True).replace(",", "")
+                if name and val:
+                    prices[name] = val
+        if prices:
+            return prices
+    except Exception as e:
+        print(f"  [WARN] tgju HTML failed: {e}")
+
+    return None
+
 def parse_bonbast() -> Optional[dict]:
     try:
         scraper = cloudscraper.create_scraper()
@@ -257,49 +326,55 @@ def fetch_currency() -> str:
     if cached:
         return cached
 
-    prices = parse_bonbast() or parse_tgju()
-    if prices:
-        emoji_map = {
-            "USD": "💵", "EUR": "💶", "GBP": "💷",
-            "TRY": "🪙", "AED": "🇦🇪",
-            "GOLD": "🥇", "GOLD_18": "🥇", "GOLD24": "🏅", "GOLD_24": "🏅",
-            "SILVER": "🥈", "COIN": "🪙", "COIN_EMAMI": "🪙",
-        }
-        label_map = {
-            "USD": "دلار آمریکا", "EUR": "یورو", "GBP": "پوند انگلیس",
-            "TRY": "لیر ترکیه", "AED": "درهم امارات",
-            "GOLD": "طلای ۱۸ عیار", "GOLD_18": "طلای ۱۸ عیار",
-            "GOLD_24": "طلای ۲۴ عیار", "GOLD24": "طلای ۲۴ عیار",
-            "SILVER": "نقره", "COIN": "سکه امامی", "COIN_EMAMI": "سکه امامی",
-        }
-        header = "═══════════════════════════\n💰  قیمت‌های امروز بازار ایران\n═══════════════════════════\n"
-        footer = f"\n───────────────────────────\n🕐 بروزرسانی: {now_hm()}\n🤖 Caren | رادار خبر"
-        lines = [header]
+    # Merge data from ALL sources
+    all_prices: Dict[str, str] = {}
+
+    # Source 1: JSON API (currency rates)
+    api_prices = parse_currency_api()
+    if api_prices:
+        all_prices.update(api_prices)
+
+    # Source 2 & 3 are already inside parse_currency_api()
+
+    header = "═══════════════════════════\n💰  قیمت‌های امروز بازار ایران\n═══════════════════════════\n"
+    footer = f"\n───────────────────────────\n🕐 بروزرسانی: {now_hm()}\n🤖 Caren | رادار خبر"
+
+    # Essential items that MUST always appear
+    essential = [
+        ("💵", "دلار آمریکا", ["USD", "USD_IRR", "دلار"]),
+        ("💶", "یورو", ["EUR", "EUR_IRR", "یورو"]),
+        ("💷", "پوند انگلیس", ["GBP", "GBP_IRR", "پوند"]),
+        ("🥇", "طلای ۱۸ عیار", ["GOLD", "GOLD_18", "طلای ۱۸", "طلا"]),
+        ("🥈", "نقره", ["SILVER", "نقره"]),
+        ("🪙", "سکه امامی", ["COIN", "COIN_EMAMI", "سکه"]),
+        ("🪙", "لیر ترکیه", ["TRY", "TRY_IRR", "لیر"]),
+        ("🇦🇪", "درهم امارات", ["AED", "AED_IRR", "درهم"]),
+    ]
+
+    lines = [header]
+    used_keys = set()
+
+    for emoji, label, keys in essential:
         found = False
-        for key, label in label_map.items():
-            for pk, pv in prices.items():
-                if key in pk.upper():
-                    emoji = emoji_map.get(key, "•")
+        for search_key in keys:
+            for pk, pv in all_prices.items():
+                if search_key in pk.upper() and pk not in used_keys:
                     lines.append(f"{emoji}  {label}: {pv} تومان")
+                    used_keys.add(pk)
                     found = True
                     break
+            if found:
+                break
         if not found:
-            for pk, pv in list(prices.items())[:8]:
-                lines.append(f"•  {pk}: {pv} تومان")
-        lines.append(footer)
-        result = "\n".join(lines)
-    else:
-        result = (
-            "═══════════════════════════\n"
-            "💰  قیمت‌های امروز بازار ایران\n"
-            "═══════════════════════════\n\n"
-            "⚠️ امکان دریافت قیمت‌ها موقتاً وجود ندارد.\n"
-            "لطفاً بعداً تلاش کنید یا به سایت‌های زیر مراجعه نمایید:\n\n"
-            "•  bonbast.com\n•  tgju.org\n"
-            f"\n───────────────────────────\n"
-            f"🕐 بروزرسانی: {now_hm()}\n"
-            f"🤖 Caren | رادار خبر"
-        )
+            lines.append(f"{emoji}  {label}: ⚠️ ناموجود")
+
+    # Show any extra prices not matched above
+    for pk, pv in all_prices.items():
+        if pk not in used_keys:
+            lines.append(f"•  {pk}: {pv} تومان")
+
+    lines.append(footer)
+    result = "\n".join(lines)
 
     set_cache("currencystate", result)
     return result
@@ -357,38 +432,65 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "دستورات:\n"
         "• /Warnew - آخرین اخبار جنگ و تنش‌ها\n"
         "• /Currencystate - قیمت‌های روز ارز و طلا\n"
-        "• /research - جستجوی موضوع دلخواه\n\n"
+        "• /research - جستجوی موضوع دلخواه\n"
+        "• /stop - لغو عملیات جاری\n\n"
         "<i>— Caren | رادار خبر</i>"
     )
     await update.message.reply_text(msg, parse_mode=ParseMode.HTML)
 
 async def cmd_warnew(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
+    active_operations[chat_id] = True
     msg = await progress_msg(context, chat_id,
-        f"📡 دریافت اخبار از منابع...\n{bar(10)}")
+        f"📡 دریافت اخبار از منابع...\n{bar(10)}\n\n⏳ ممکنه کمی طول بکشه ...")
+
     result = await asyncio.to_thread(fetch_war_news)
+
+    if not active_operations.get(chat_id, True):
+        await update_progress(context, chat_id, msg.message_id, "🛑 عملیات لغو شد.")
+        active_operations.pop(chat_id, None)
+        return
+
     await update_progress(context, chat_id, msg.message_id,
-        f"📰 پردازش خبرهای دریافتی...\n{bar(40)}")
+        f"📰 پردازش خبرهای دریافتی...\n{bar(40)}\n\n⏳ ممکنه کمی طول بکشه ...")
     await asyncio.sleep(0.3)
+
+    if not active_operations.get(chat_id, True):
+        await update_progress(context, chat_id, msg.message_id, "🛑 عملیات لغو شد.")
+        active_operations.pop(chat_id, None)
+        return
+
     await update_progress(context, chat_id, msg.message_id,
-        f"🤖 تحلیل و خلاصه‌سازی...\n{bar(70)}")
+        f"🤖 تحلیل و خلاصه‌سازی...\n{bar(70)}\n\n⏳ ممکنه کمی طول بکشه ...")
     await asyncio.sleep(0.3)
+
     await update_progress(context, chat_id, msg.message_id,
         f"✅ خلاصه آماده ارسال است!\n{bar(100)}")
     await asyncio.sleep(0.2)
+    active_operations.pop(chat_id, None)
     await reply(update, result)
 
 async def cmd_currency(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
+    active_operations[chat_id] = True
     msg = await progress_msg(context, chat_id,
-        f"📡 دریافت قیمت‌ها از بازار...\n{bar(20)}")
+        f"📡 دریافت قیمت‌ها از بازار...\n{bar(20)}\n\n⏳ ممکنه کمی طول بکشه ...")
+
     result = await asyncio.to_thread(fetch_currency)
+
+    if not active_operations.get(chat_id, True):
+        await update_progress(context, chat_id, msg.message_id, "🛑 عملیات لغو شد.")
+        active_operations.pop(chat_id, None)
+        return
+
     await update_progress(context, chat_id, msg.message_id,
-        f"📊 پردازش و دسته‌بندی قیمت‌ها...\n{bar(60)}")
+        f"📊 پردازش و دسته‌بندی قیمت‌ها...\n{bar(60)}\n\n⏳ ممکنه کمی طول بکشه ...")
     await asyncio.sleep(0.3)
+
     await update_progress(context, chat_id, msg.message_id,
         f"✅ قیمت‌ها آماده ارسال است!\n{bar(100)}")
     await asyncio.sleep(0.2)
+    active_operations.pop(chat_id, None)
     await reply(update, result)
 
 async def cmd_research(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -404,19 +506,43 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("awaiting_research", None)
     topic = update.message.text.strip()
     chat_id = update.effective_chat.id
+    active_operations[chat_id] = True
     msg = await progress_msg(context, chat_id,
-        f"🔍 جستجوی «{topic}»...\n{bar(20)}")
+        f"🔍 جستجوی «{topic}»...\n{bar(20)}\n\n⏳ ممکنه کمی طول بکشه ...")
+
     result = await asyncio.to_thread(research_topic, topic)
+
+    if not active_operations.get(chat_id, True):
+        await update_progress(context, chat_id, msg.message_id, "🛑 عملیات لغو شد.")
+        active_operations.pop(chat_id, None)
+        return
+
     await update_progress(context, chat_id, msg.message_id,
-        f"📚 بررسی منابع یافت شده...\n{bar(50)}")
+        f"📚 بررسی منابع یافت شده...\n{bar(50)}\n\n⏳ ممکنه کمی طول بکشه ...")
     await asyncio.sleep(0.3)
+
+    if not active_operations.get(chat_id, True):
+        await update_progress(context, chat_id, msg.message_id, "🛑 عملیات لغو شد.")
+        active_operations.pop(chat_id, None)
+        return
+
     await update_progress(context, chat_id, msg.message_id,
-        f"🤖 تحلیل و خلاصه‌سازی...\n{bar(80)}")
+        f"🤖 تحلیل و خلاصه‌سازی...\n{bar(80)}\n\n⏳ ممکنه کمی طول بکشه ...")
     await asyncio.sleep(0.3)
+
     await update_progress(context, chat_id, msg.message_id,
         f"✅ نتایج آماده ارسال است!\n{bar(100)}")
     await asyncio.sleep(0.2)
+    active_operations.pop(chat_id, None)
     await reply(update, result)
+
+async def cmd_stop(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    if chat_id in active_operations:
+        active_operations[chat_id] = False
+        await update.message.reply_text("🛑 عملیات لغو شد.")
+    else:
+        await update.message.reply_text("⚠️ عملیات فعالی برای لغو وجود ندارد.")
 
 async def cmd_unknown(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
@@ -438,6 +564,7 @@ def main():
     app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("stop", cmd_stop))
     app.add_handler(CommandHandler("Warnew", cmd_warnew))
     app.add_handler(CommandHandler("Currencystate", cmd_currency))
     app.add_handler(CommandHandler(["research", "Research", "r"], cmd_research))
