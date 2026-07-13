@@ -1,0 +1,7 @@
+{
+  "openai_api_key": "dahl_J6mPCT4A5cnTifFWXQoMXJrKHWJN2Puo1",
+  "openai_base_url": "https://inference.dahl.global/v1",
+  "openai_model": "moonshotai/Kimi-K2.6",
+  "telegram_bot_token": "8824356205:AAEIaYiVu4kkErW9S7d0_i5RLO9dbD3MlwM",
+  "tavily_api_key": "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"
+}

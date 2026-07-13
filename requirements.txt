@@ -1,0 +1,7 @@
+feedparser
+cloudscraper
+beautifulsoup4
+lxml
+tavily-python
+openai
+python-telegram-bot
