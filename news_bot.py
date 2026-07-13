@@ -131,12 +131,33 @@ def split_long(text: str, limit: int = 4096) -> list:
         chunks.append(text)
     return chunks
 
+def strip_html(text: str) -> str:
+    return re.sub(r"<[^>]+>", "", text)
+
+def now_hm() -> str:
+    return datetime.now().strftime("%H:%M")
+
+def bar(percent: int) -> str:
+    filled = percent // 10
+    empty = 10 - filled
+    p = str(percent).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+    return f"{'▓' * filled}{'░' * empty}  {p}٪"
+
 async def reply(update: Update, text: str):
     for chunk in split_long(text):
         try:
             await update.message.reply_text(chunk, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
         except Exception:
             await update.message.reply_text(chunk, disable_web_page_preview=True)
+
+async def progress_msg(context, chat_id, text):
+    return await context.bot.send_message(chat_id=chat_id, text=text)
+
+async def update_progress(context, chat_id, msg_id, text):
+    try:
+        await context.bot.edit_message_text(text, chat_id=chat_id, message_id=msg_id)
+    except Exception:
+        pass
 
 # ============================================
 # Feature: /Warnew
@@ -167,16 +188,22 @@ Summary: {n['summary']}
 RULES:
 1. Pick the TOP 10 most relevant items.
 2. Translate to fluent Persian.
-3. Use ONLY these HTML tags: <b>bold</b> for headlines, <i>italic</i> for emphasis.
+3. Do NOT use any HTML tags. Use emoji and line structure for formatting.
 4. Each item gets a 1-2 sentence Persian summary.
 5. Mention the source in parentheses.
 6. Use Persian numerals (۱. ۲. ۳. …).
-7. Start: <b>🔥 آخرین اخبار جنگ و تنش‌های خاورمیانه</b>
-8. End: <i>— Caren | رادار خبر</i>
+7. Start with: 🔥 آخرین اخبار جنگ و تنش‌های خاورمیانه
+8. End with: 🤖 Caren | رادار خبر
+
+Format each item like:
+۱. عنوان خبر
+   خلاصه خبر...
+   📌 منبع: نام منبع
 
 News:
 {items_text}"""
     result = ask_ai(system_prompt, user_prompt)
+    result = strip_html(result)
     set_cache("warnews", result)
     return result
 
@@ -232,38 +259,46 @@ def fetch_currency() -> str:
 
     prices = parse_bonbast() or parse_tgju()
     if prices:
-        label_map = {
-            "USD": "دلار آمریکا",
-            "EUR": "یورو",
-            "GBP": "پوند انگلیس",
-            "TRY": "لیر ترکیه",
-            "AED": "درهم امارات",
-            "GOLD": "طلای ۱۸ عیار",
-            "GOLD_18": "طلای ۱۸ عیار",
-            "GOLD_24": "طلای ۲۴ عیار",
-            "GOLD24": "طلای ۲۴ عیار",
-            "SILVER": "نقره",
-            "COIN": "سکه امامی",
-            "COIN_EMAMI": "سکه امامی",
+        emoji_map = {
+            "USD": "💵", "EUR": "💶", "GBP": "💷",
+            "TRY": "🪙", "AED": "🇦🇪",
+            "GOLD": "🥇", "GOLD_18": "🥇", "GOLD24": "🏅", "GOLD_24": "🏅",
+            "SILVER": "🥈", "COIN": "🪙", "COIN_EMAMI": "🪙",
         }
-        lines = ["<b>💰 قیمت‌های امروز بازار ایران</b>\n"]
+        label_map = {
+            "USD": "دلار آمریکا", "EUR": "یورو", "GBP": "پوند انگلیس",
+            "TRY": "لیر ترکیه", "AED": "درهم امارات",
+            "GOLD": "طلای ۱۸ عیار", "GOLD_18": "طلای ۱۸ عیار",
+            "GOLD_24": "طلای ۲۴ عیار", "GOLD24": "طلای ۲۴ عیار",
+            "SILVER": "نقره", "COIN": "سکه امامی", "COIN_EMAMI": "سکه امامی",
+        }
+        header = "═══════════════════════════\n💰  قیمت‌های امروز بازار ایران\n═══════════════════════════\n"
+        footer = f"\n───────────────────────────\n🕐 بروزرسانی: {now_hm()}\n🤖 Caren | رادار خبر"
+        lines = [header]
+        found = False
         for key, label in label_map.items():
             for pk, pv in prices.items():
                 if key in pk.upper():
-                    lines.append(f"• {label}: <b>{pv}</b> تومان")
+                    emoji = emoji_map.get(key, "•")
+                    lines.append(f"{emoji}  {label}: {pv} تومان")
+                    found = True
                     break
-        if len(lines) == 1:
+        if not found:
             for pk, pv in list(prices.items())[:8]:
-                lines.append(f"• {pk}: <b>{pv}</b> تومان")
-        lines.append("\n<i>— Caren | رادار خبر</i>")
+                lines.append(f"•  {pk}: {pv} تومان")
+        lines.append(footer)
         result = "\n".join(lines)
     else:
         result = (
-            "<b>💰 قیمت‌های امروز بازار ایران</b>\n\n"
+            "═══════════════════════════\n"
+            "💰  قیمت‌های امروز بازار ایران\n"
+            "═══════════════════════════\n\n"
             "⚠️ امکان دریافت قیمت‌ها موقتاً وجود ندارد.\n"
-            "لطفاً بعداً تلاش کنید یا به سایت‌های زیر مراجعه نمایید:\n"
-            "• bonbast.com\n• tgju.org\n\n"
-            "<i>— Caren | رادار خبر</i>"
+            "لطفاً بعداً تلاش کنید یا به سایت‌های زیر مراجعه نمایید:\n\n"
+            "•  bonbast.com\n•  tgju.org\n"
+            f"\n───────────────────────────\n"
+            f"🕐 بروزرسانی: {now_hm()}\n"
+            f"🤖 Caren | رادار خبر"
         )
 
     set_cache("currencystate", result)
@@ -298,15 +333,16 @@ URL: {r.get('url','')}
 
 RULES:
 1. Write a comprehensive Persian summary.
-2. Use ONLY <b>bold</b> and <i>italic</i> HTML tags.
+2. Do NOT use any HTML tags. Use emoji and line structure for formatting.
 3. Include key points (Persian numerals ۱. ۲. ۳. …).
-4. List source URLs at the end under "منابع".
-5. Start: <b>🔍 نتایج تحقیق: {topic}</b>
-6. End: <i>— Caren | رادار خبر</i>
+4. List source URLs at the end under "🔗 منابع".
+5. Start with: 🔍 نتایج تحقیق: {topic}
+6. End with: 🤖 Caren | رادار خبر
 
 Results:
 {items_text}"""
-        return ask_ai(system_prompt, user_prompt)
+        result = ask_ai(system_prompt, user_prompt)
+        return strip_html(result)
     except Exception as e:
         return f"⚠️ خطا در تحقیق: {e}"
 
@@ -327,13 +363,32 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(msg, parse_mode=ParseMode.HTML)
 
 async def cmd_warnew(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🔄 در حال دریافت آخرین اخبار جنگ و تنش‌ها...")
+    chat_id = update.effective_chat.id
+    msg = await progress_msg(context, chat_id,
+        f"📡 دریافت اخبار از منابع...\n{bar(10)}")
     result = await asyncio.to_thread(fetch_war_news)
+    await update_progress(context, chat_id, msg.message_id,
+        f"📰 پردازش خبرهای دریافتی...\n{bar(40)}")
+    await asyncio.sleep(0.3)
+    await update_progress(context, chat_id, msg.message_id,
+        f"🤖 تحلیل و خلاصه‌سازی...\n{bar(70)}")
+    await asyncio.sleep(0.3)
+    await update_progress(context, chat_id, msg.message_id,
+        f"✅ خلاصه آماده ارسال است!\n{bar(100)}")
+    await asyncio.sleep(0.2)
     await reply(update, result)
 
 async def cmd_currency(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🔄 در حال دریافت قیمت‌های روز...")
+    chat_id = update.effective_chat.id
+    msg = await progress_msg(context, chat_id,
+        f"📡 دریافت قیمت‌ها از بازار...\n{bar(20)}")
     result = await asyncio.to_thread(fetch_currency)
+    await update_progress(context, chat_id, msg.message_id,
+        f"📊 پردازش و دسته‌بندی قیمت‌ها...\n{bar(60)}")
+    await asyncio.sleep(0.3)
+    await update_progress(context, chat_id, msg.message_id,
+        f"✅ قیمت‌ها آماده ارسال است!\n{bar(100)}")
+    await asyncio.sleep(0.2)
     await reply(update, result)
 
 async def cmd_research(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -348,8 +403,19 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     context.user_data.pop("awaiting_research", None)
     topic = update.message.text.strip()
-    await update.message.reply_text(f"🔄 در حال تحقیق درباره «{topic}»...")
+    chat_id = update.effective_chat.id
+    msg = await progress_msg(context, chat_id,
+        f"🔍 جستجوی «{topic}»...\n{bar(20)}")
     result = await asyncio.to_thread(research_topic, topic)
+    await update_progress(context, chat_id, msg.message_id,
+        f"📚 بررسی منابع یافت شده...\n{bar(50)}")
+    await asyncio.sleep(0.3)
+    await update_progress(context, chat_id, msg.message_id,
+        f"🤖 تحلیل و خلاصه‌سازی...\n{bar(80)}")
+    await asyncio.sleep(0.3)
+    await update_progress(context, chat_id, msg.message_id,
+        f"✅ نتایج آماده ارسال است!\n{bar(100)}")
+    await asyncio.sleep(0.2)
     await reply(update, result)
 
 async def cmd_unknown(update: Update, context: ContextTypes.DEFAULT_TYPE):
